@@ -966,9 +966,9 @@ Functionality is **identical** — this is purely a file rename. Rename `middlew
 
 1. ✅ **Committed and pushed** `middleware.ts` and `lib/dal.ts` (commit `e84a3a9`).
 2. ✅ **Renamed `middleware.ts` → `proxy.ts`** and exported function to `proxy` (commit `7af0984`). Next.js 16 deprecation warning is gone.
-3. ✅ **Restored cross-league `users_select` policy** in `supabase/schema.sql` (commit `a2c587c`) — uses `user_league_ids()` helper, no recursion. **Must be re-run in Supabase SQL editor to take effect in production.**
-4. **`public_league_standings` SQL function** — still needs to be re-run in Supabase SQL editor (local file has the real CTE body; live DB still has `0::NUMERIC, 0`).
-5. **End-to-end production test** pending after Vercel redeploy and SQL updates above.
+3. ✅ **Restored cross-league `users_select` policy** — run in Supabase SQL editor; uses `user_league_ids()` helper to avoid recursion. Schema updated in commit `a2c587c`.
+4. ✅ **`public_league_standings` SQL function** — real CTE implementation run in Supabase SQL editor. Public standings page now shows real points.
+5. **End-to-end production test** — pending.
 
 ---
 
