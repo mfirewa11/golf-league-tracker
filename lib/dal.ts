@@ -15,14 +15,16 @@ export type UserProfile = {
  */
 export const getUser = cache(async (): Promise<UserProfile | null> => {
   const supabase = await createClient()
-  const { data: { user } } = await supabase.auth.getUser()
+  const { data: { user }, error: authError } = await supabase.auth.getUser()
+  if (authError) console.error('[getUser] auth error:', authError.message)
   if (!user) return null
 
-  const { data } = await supabase
+  const { data, error: dbError } = await supabase
     .from('users')
     .select('id, email, display_name')
     .eq('id', user.id)
     .single()
+  if (dbError) console.error('[getUser] db error:', dbError.message, dbError.code)
 
   return data ?? null
 })
