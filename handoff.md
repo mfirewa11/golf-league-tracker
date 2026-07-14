@@ -962,24 +962,13 @@ if (dbError) console.error('[getUser] db error:', dbError.message, dbError.code)
 ```
 Functionality is **identical** — this is purely a file rename. Rename `middleware.ts` → `proxy.ts` to silence the warning.
 
-### Pending Actions for Next Session (in order)
+### Completed Follow-Up Actions
 
-1. **Commit and push** `middleware.ts` and `lib/dal.ts` changes to git, then trigger Vercel redeploy so production matches local.
-2. **(Optional)** Rename `middleware.ts` → `proxy.ts` (Next.js 16 convention; non-breaking).
-3. **Restore cross-league user visibility** in `users_select`. Policy was simplified to `id = auth.uid()` only — users cannot currently see other league members' profile rows in queries that join `users`. The intended rule is "own row OR any user sharing a league." Restore using the `user_league_ids()` helper:
-   ```sql
-   DROP POLICY IF EXISTS users_select ON users;
-   CREATE POLICY users_select ON users
-     FOR SELECT USING (
-       id = auth.uid()
-       OR id IN (
-         SELECT user_id FROM league_memberships
-         WHERE league_id IN (SELECT user_league_ids(auth.uid()))
-       )
-     );
-   ```
-   Verify no new recursion cycle: the inner `league_memberships` query goes through `lm_select` which calls `user_league_ids()` — the SECURITY DEFINER function bypasses RLS, so no cycle.
-4. **End-to-end production test** after Vercel redeploy: login, dashboard, create league, invite member, create season + event + teams, generate pairings, enter scores, view leaderboard, standings, skins, treasury.
+1. ✅ **Committed and pushed** `middleware.ts` and `lib/dal.ts` (commit `e84a3a9`).
+2. ✅ **Renamed `middleware.ts` → `proxy.ts`** and exported function to `proxy` (commit `7af0984`). Next.js 16 deprecation warning is gone.
+3. ✅ **Restored cross-league `users_select` policy** in `supabase/schema.sql` (commit `a2c587c`) — uses `user_league_ids()` helper, no recursion. **Must be re-run in Supabase SQL editor to take effect in production.**
+4. **`public_league_standings` SQL function** — still needs to be re-run in Supabase SQL editor (local file has the real CTE body; live DB still has `0::NUMERIC, 0`).
+5. **End-to-end production test** pending after Vercel redeploy and SQL updates above.
 
 ---
 
