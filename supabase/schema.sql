@@ -469,9 +469,17 @@ ALTER TABLE pending_nine_hole_differentials ENABLE ROW LEVEL SECURITY;
 ALTER TABLE skins_results                 ENABLE ROW LEVEL SECURITY;
 ALTER TABLE ledger_entries                ENABLE ROW LEVEL SECURITY;
 
--- users: own row only (cross-league visibility added later via user_league_ids helper)
+-- users: own row OR any user sharing a league.
+-- Uses user_league_ids() SECURITY DEFINER helper (defined below) to avoid
+-- the infinite-recursion cycle of the old self-referential subquery.
 CREATE POLICY users_select ON users
-  FOR SELECT USING (id = auth.uid());
+  FOR SELECT USING (
+    id = auth.uid()
+    OR id IN (
+      SELECT user_id FROM league_memberships
+      WHERE league_id IN (SELECT user_league_ids(auth.uid()))
+    )
+  );
 
 CREATE POLICY users_update_own ON users
   FOR UPDATE USING (id = auth.uid()) WITH CHECK (id = auth.uid());
