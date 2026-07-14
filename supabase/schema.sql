@@ -469,16 +469,9 @@ ALTER TABLE pending_nine_hole_differentials ENABLE ROW LEVEL SECURITY;
 ALTER TABLE skins_results                 ENABLE ROW LEVEL SECURITY;
 ALTER TABLE ledger_entries                ENABLE ROW LEVEL SECURITY;
 
--- users: see yourself + members of any shared league
+-- users: own row only (cross-league visibility added later via user_league_ids helper)
 CREATE POLICY users_select ON users
-  FOR SELECT USING (
-    id = auth.uid()
-    OR EXISTS (
-      SELECT 1 FROM league_memberships lm1
-      JOIN league_memberships lm2 ON lm1.league_id = lm2.league_id
-      WHERE lm1.user_id = auth.uid() AND lm2.user_id = users.id
-    )
-  );
+  FOR SELECT USING (id = auth.uid());
 
 CREATE POLICY users_update_own ON users
   FOR UPDATE USING (id = auth.uid()) WITH CHECK (id = auth.uid());
@@ -492,13 +485,24 @@ CREATE POLICY leagues_select ON leagues
     )
   );
 
+-- Helper: returns league IDs for a given user without triggering lm_select RLS.
+-- SECURITY DEFINER + parameterized uid (not auth.uid() inside function) breaks
+-- the infinite-recursion cycle that a self-referential policy would create.
+CREATE OR REPLACE FUNCTION user_league_ids(uid UUID)
+RETURNS SETOF UUID
+SECURITY DEFINER
+SET search_path = public
+LANGUAGE sql
+STABLE
+AS $$
+  SELECT league_id FROM league_memberships WHERE user_id = uid;
+$$;
+
 -- league_memberships: members of the same league
+-- auth.uid() is evaluated in the policy (caller context), not inside the function.
 CREATE POLICY lm_select ON league_memberships
   FOR SELECT USING (
-    EXISTS (
-      SELECT 1 FROM league_memberships lm
-      WHERE lm.league_id = league_memberships.league_id AND lm.user_id = auth.uid()
-    )
+    league_id IN (SELECT user_league_ids(auth.uid()))
   );
 
 -- league_invites: members of the league

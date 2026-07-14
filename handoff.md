@@ -883,6 +883,106 @@ async function requireCourseOwner(courseId: string): Promise<string> {
 
 ---
 
+## Production Bug Fix — Redirect Loop (Post-v1)
+
+**Status as of 2026-07-12:** Dashboard loads locally and in production. All 12 build steps remain complete. Two local code changes have been made but **not yet committed or pushed to Vercel** — do that first in the next session.
+
+### Root Cause: RLS Infinite Recursion (`42P17`)
+
+The app was stuck in an infinite `/dashboard` ↔ `/login` redirect loop. The cause was a self-referential RLS policy on `league_memberships`:
+
+- The old `lm_select` policy queried `league_memberships` to check if the user was a member — which re-triggered `lm_select`, causing PostgreSQL to throw `42P17 infinite recursion detected in policy for relation "league_memberships"`.
+- This made `getUser()` in `lib/dal.ts` return `null` (DB query failed silently).
+- `requireUser()` redirected to `/login`. The middleware saw a valid session and redirected back to `/dashboard`. Loop.
+
+**Root cause was invisible on Vercel** — errors were swallowed. Found by running `npm run dev` locally with the same Supabase credentials and reading the server console.
+
+### SQL Fixes Applied in Production Supabase (already live)
+
+All of the following SQL was run directly in the Supabase SQL Editor against project `djnxybyihtdfgsbtnssm`. The local `supabase/schema.sql` file has been updated to match.
+
+```sql
+-- 1. Simplified users_select — removed double-join subquery that also hit league_memberships
+DROP POLICY IF EXISTS users_select ON users;
+CREATE POLICY users_select ON users
+  FOR SELECT USING (id = auth.uid());
+
+-- 2. SECURITY DEFINER helper — reads league_memberships without triggering lm_select RLS
+--    auth.uid() is called in the POLICY (caller context), NOT inside the function.
+--    Parameterized uid breaks the recursion cycle.
+CREATE OR REPLACE FUNCTION user_league_ids(uid UUID)
+RETURNS SETOF UUID
+SECURITY DEFINER
+SET search_path = public
+LANGUAGE sql
+STABLE
+AS $$
+  SELECT league_id FROM league_memberships WHERE user_id = uid;
+$$;
+
+-- 3. Replaced self-referential lm_select with clean policy using the helper
+DROP POLICY IF EXISTS lm_select ON league_memberships;
+CREATE POLICY lm_select ON league_memberships
+  FOR SELECT USING (
+    league_id IN (SELECT user_league_ids(auth.uid()))
+  );
+
+-- 4. Explicit grants (belt-and-suspenders — were missing)
+GRANT SELECT ON TABLE public.users TO authenticated;
+GRANT SELECT ON TABLE public.users TO anon;
+```
+
+**Key lesson:** `auth.uid()` must be called in the POLICY EXPRESSION (caller context), not inside a `SECURITY DEFINER` function body. When running as the function owner (`postgres`), JWT session context may not propagate, making `auth.uid()` return null or fail with `42501`.
+
+### Code Changes (local only — not yet committed/pushed to Vercel)
+
+**`middleware.ts`** — Fixed cookie forwarding on redirect. Previously `NextResponse.redirect()` discarded refreshed session cookies stored in `supabaseResponse`. Now both redirect branches copy all cookies:
+
+```typescript
+const redirectResponse = NextResponse.redirect(url)
+supabaseResponse.cookies.getAll().forEach(({ name, value, ...options }) =>
+  redirectResponse.cookies.set(name, value, options)
+)
+return redirectResponse
+```
+
+**`lib/dal.ts`** — Added error logging to `getUser()` so failures are visible in server logs (both local and Vercel function logs):
+
+```typescript
+if (authError) console.error('[getUser] auth error:', authError.message)
+// ...
+if (dbError) console.error('[getUser] db error:', dbError.message, dbError.code)
+```
+
+### Next.js 16: middleware → proxy rename
+
+`middleware.ts` currently generates a deprecation warning:
+```
+⚠ The "middleware" file convention is deprecated. Please use "proxy" instead.
+```
+Functionality is **identical** — this is purely a file rename. Rename `middleware.ts` → `proxy.ts` to silence the warning.
+
+### Pending Actions for Next Session (in order)
+
+1. **Commit and push** `middleware.ts` and `lib/dal.ts` changes to git, then trigger Vercel redeploy so production matches local.
+2. **(Optional)** Rename `middleware.ts` → `proxy.ts` (Next.js 16 convention; non-breaking).
+3. **Restore cross-league user visibility** in `users_select`. Policy was simplified to `id = auth.uid()` only — users cannot currently see other league members' profile rows in queries that join `users`. The intended rule is "own row OR any user sharing a league." Restore using the `user_league_ids()` helper:
+   ```sql
+   DROP POLICY IF EXISTS users_select ON users;
+   CREATE POLICY users_select ON users
+     FOR SELECT USING (
+       id = auth.uid()
+       OR id IN (
+         SELECT user_id FROM league_memberships
+         WHERE league_id IN (SELECT user_league_ids(auth.uid()))
+       )
+     );
+   ```
+   Verify no new recursion cycle: the inner `league_memberships` query goes through `lm_select` which calls `user_league_ids()` — the SECURITY DEFINER function bypasses RLS, so no cycle.
+4. **End-to-end production test** after Vercel redeploy: login, dashboard, create league, invite member, create season + event + teams, generate pairings, enter scores, view leaderboard, standings, skins, treasury.
+
+---
+
 ## Critical Patterns — Ongoing (apply to any future feature work)
 
 - **All service-role writes** use `createServiceClient()` from `lib/supabase/server.ts`
